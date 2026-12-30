@@ -1,0 +1,4 @@
+---
+# Defaults; override these in vars.yml.
+zfs_snapshot_enabled: false
+zfs_snapshot_retention: 3

@@ -6,3 +6,10 @@ users:
     password: my_other_samba_password
 
 backups_path: /path/to/mounted/disk
+
+# Optional ZFS snapshot integration (defaults are in defaults.yml):
+# Set to true to take ZFS snapshots when Time Machine shares disconnect.
+# zfs_snapshot_enabled: true
+
+# Number of Time Machine ZFS snapshots to keep per dataset (0 to disable pruning).
+# zfs_snapshot_retention: 3

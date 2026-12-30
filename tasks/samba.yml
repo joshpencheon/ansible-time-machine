@@ -31,6 +31,15 @@
       path: /etc/samba/smb.conf.d
       state: directory
 
+  - name: Ensure Time Machine postexec snapshot script exists.
+    ansible.builtin.template:
+      src: templates/tm-snapshot-postexec.sh.j2
+      dest: /usr/local/sbin/tm-snapshot-postexec
+      owner: root
+      group: root
+      mode: "0744"
+    when: zfs_snapshot_enabled
+
   - name: Ensure Time Machine Samba config exists.
     ansible.builtin.template:
       src: templates/timemachine.j2

@@ -3,6 +3,7 @@
   become: true
 
   vars_files:
+    - defaults.yml
     - vars.yml
 
   tasks:

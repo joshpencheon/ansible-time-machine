@@ -5,3 +5,6 @@
     read only = no
     vfs objects = catia fruit streams_xattr
     fruit:time machine = yes
+{% if zfs_snapshot_enabled %}
+    root postexec = /usr/local/sbin/tm-snapshot-postexec "%P"
+{% endif %}

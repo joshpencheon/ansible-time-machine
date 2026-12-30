@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Take a ZFS snapshot after a Time Machine Samba share disconnects.
+#
+# Called from Samba as: root postexec = /usr/local/sbin/tm-snapshot-postexec "%P"
+# The share path is used to look up the underlying ZFS dataset. A snapshot is
+# only taken if a sparsebundle metadata file has been updated since the previous
+# snapshot, which avoids creating snapshots for unrelated Samba sessions.
+
+set -euo pipefail
+
+RETENTION_COUNT={{ zfs_snapshot_retention }}
+SNAPSHOT_PREFIX="timemachine_"
+LOCK_FILE="/run/lock/tm-snapshot-postexec.lock"
+
+log() {
+  local priority="$1"
+  shift
+  logger -t tm-snapshot-postexec -p "user.${priority}" -- "$*"
+  echo "$*" >&2
+}
+
+SHARE_PATH="${1:-{{ backups_path }}}"
+
+if ! DATASET="$(findmnt -n -o SOURCE -T "$SHARE_PATH" 2>/dev/null)"; then
+  log err "Could not determine mount source for $SHARE_PATH"
+  exit 1
+fi
+
+if ! zfs list -H -o name "$DATASET" >/dev/null 2>&1; then
+  log err "Mount source for $SHARE_PATH is not a ZFS dataset: $DATASET"
+  exit 1
+fi
+
+exec 9>"$LOCK_FILE"
+flock 9
+
+MOST_RECENT_SNAPSHOT="$(
+  zfs list -H -t snapshot -o name -s creation "$DATASET" 2>/dev/null \
+    | tail -n 1 || true
+)"
+
+if [ -n "$MOST_RECENT_SNAPSHOT" ]; then
+  LAST_SNAPSHOT_EPOCH="$(zfs get -Hp -o value creation "$MOST_RECENT_SNAPSHOT")"
+else
+  LAST_SNAPSHOT_EPOCH=0
+fi
+
+# Time Machine continuously touches sparsebundle band/mapped files, so looking
+# at the dataset's `written` property is too noisy. Only snapshot when a file in
+# the root of a *.sparsebundle (e.g. token/Info.plist) has been updated since
+# the previous snapshot, which happens when a backup completes.
+sparsebundle_updated_since() {
+  local since_epoch="$1"
+  local bundle file mtime
+
+  while IFS= read -r -d '' bundle; do
+    while IFS= read -r -d '' file; do
+      mtime="$(stat -c %Y "$file" 2>/dev/null)" || continue
+      if [ "$mtime" -gt "$since_epoch" ]; then
+        return 0
+      fi
+    done < <(find "$bundle" -maxdepth 1 -type f -print0)
+  done < <(find "$SHARE_PATH" -maxdepth 3 -type d -name '*.sparsebundle' -print0)
+
+  return 1
+}
+
+if ! sparsebundle_updated_since "$LAST_SNAPSHOT_EPOCH"; then
+  log info "No sparsebundle metadata updates since ${MOST_RECENT_SNAPSHOT:-the beginning}; skipping snapshot of $DATASET"
+  exit 0
+fi
+
+SNAPSHOT="${DATASET}@${SNAPSHOT_PREFIX}$(date -u +%Y-%m-%d_%H:%M:%S)"
+
+if ! zfs snapshot "$SNAPSHOT"; then
+  log err "Failed to create snapshot $SNAPSHOT"
+  exit 1
+fi
+
+log info "Created snapshot $SNAPSHOT"
+
+if [ "$RETENTION_COUNT" -gt 0 ]; then
+  mapfile -t SNAPSHOTS < <(
+    zfs list -H -t snapshot -o name -s creation "$DATASET" 2>/dev/null \
+      | grep -F "${DATASET}@${SNAPSHOT_PREFIX}" || true
+  )
+
+  TOTAL_SNAPSHOTS=0
+  for _ in "${SNAPSHOTS[@]}"; do
+    TOTAL_SNAPSHOTS=$(( TOTAL_SNAPSHOTS + 1 ))
+  done
+  EXCESS=$(( TOTAL_SNAPSHOTS - RETENTION_COUNT ))
+  if [ "$EXCESS" -gt 0 ]; then
+    for OLD_SNAPSHOT in "${SNAPSHOTS[@]:0:EXCESS}"; do
+      if ! zfs destroy "$OLD_SNAPSHOT"; then
+        log warning "Could not destroy old snapshot $OLD_SNAPSHOT"
+      fi
+    done
+  fi
+fi
